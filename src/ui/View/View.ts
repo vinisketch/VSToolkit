@@ -25,7 +25,7 @@ import { Component, Model, InOut, In, type ModelEvents } from 'vs_toolkit/vs_cor
 
 import { Animation, type AnimationOptions } from '../Animation';
 import { MOVE_THRESHOLD, type PointerRecognizer } from '../Recognizers/PointerRecognizer';
-import Template from '../Template';
+import Template, { type TemplateBinding } from '../Template';
 import html_template from './View.html';
 
 /**
@@ -45,8 +45,8 @@ export interface ViewOptions {
   rootRef?: string;
   /** a template of the .application_templates node (its class name) */
   templateRef?: string;
-  /** an HTML template */
-  template?: string;
+  /** an HTML template: its tags are model properties of the view */
+  template?: string | Template;
   /** the initial values of the model properties */
   [property: string]: unknown;
 }
@@ -103,7 +103,11 @@ function copyAnimationOptions(animation: Animation, options?: AnimationOptions):
  *  <p>
  *  Its node comes from the options (node, nodeId, nodeRef, templateRef,
  *  template), or from its HTML template (htmlTemplate). Its template
- *  defines holes (x-hag-hole attribute) where its children are added.
+ *  defines holes (x-hag-hole attribute) where its children are added. The
+ *  tags of the template option (${name}) are model properties of the view,
+ *  once initialized: changing them updates its node (see
+ *  Template.compileToView). init() throws if one has the name of an existing
+ *  member of the view.
  *  <p>
  *  It manages its children, its layout (position, size, autosizing,
  *  magnet, layout), its transformations (translation, rotation, scaling),
@@ -174,6 +178,11 @@ export class View<Events extends ModelEvents = {}> extends Model<Events> {
   protected htmlTemplate: string = html_template;
 
   readonly #options: ViewOptions;
+
+  /** the parts of the node depending on the properties (template option) */
+  #bindings: TemplateBinding[] = [];
+  /** the model properties defined by the template option */
+  readonly #templateProperties = new Set<string>();
 
   #pos = [-1, -1];
   #size = [-1, -1];
@@ -287,6 +296,7 @@ export class View<Events extends ModelEvents = {}> extends Model<Events> {
       componentOfNode.delete(this.view);
     }
     this.#pointerHandlers.clear();
+    this.#bindings = [];
     this.view = null;
     this.clearTransformStack();
 
@@ -337,8 +347,11 @@ export class View<Events extends ModelEvents = {}> extends Model<Events> {
     if (node) return node;
 
     if (options.template) {
-      const templateNode = Template.parseHTML(options.template);
-      if (templateNode) return templateNode;
+      const compiled = new Template(String(options.template)).compile();
+      if (compiled) {
+        this.#bindTemplate(compiled.bindings);
+        return compiled.node;
+      }
     }
     if (this.htmlTemplate) {
       const templateNode = Template.parseHTML(this.htmlTemplate);
@@ -347,6 +360,40 @@ export class View<Events extends ModelEvents = {}> extends Model<Events> {
 
     console.warn(`Impossible to instance view of component '${this.constructor.name}', id [${this.id}]. A default one is created`);
     return document.createElement('div');
+  }
+
+  /**
+   * Defines the properties of a template, and binds them to the node.
+   * Throws, without defining any, if a name is the one of a member of the view.
+   */
+  #bindTemplate(bindings: TemplateBinding[]): void {
+    // the ones of a previous init which failed are kept
+    const names = [...new Set(bindings.flatMap(binding => binding.names))]
+      .filter(name => !this.#templateProperties.has(name));
+
+    const collisions = names.filter(name => name in this);
+    if (collisions.length > 0) {
+      const list = collisions.map(name => `"${name}"`).join(', ');
+      throw new Error(`vs.ui.View ${this.id}: template name collision, the view already has a member ${list}`);
+    }
+
+    for (const name of names) {
+      this.defineProperty(name);
+      this.#templateProperties.add(name);
+    }
+    this.#bindings = bindings;
+    bindings.forEach(binding => binding.render(this));
+  }
+
+  /**
+   *  Notifies the change of a property (see Model.propertyChange), and
+   *  updates the parts of the node depending on it (template option)
+   */
+  override propertyChange(property: string): void {
+    for (const binding of this.#bindings) {
+      if (binding.names.includes(property)) binding.render(this);
+    }
+    super.propertyChange(property);
   }
 
   /**
