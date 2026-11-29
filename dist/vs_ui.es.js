@@ -497,7 +497,90 @@ _onPointerCancel = new WeakMap();
 var __defProp$o = Object.defineProperty;
 var __defNormalProp$o = (obj, key, value) => key in obj ? __defProp$o(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
 var __publicField$o = (obj, key, value) => __defNormalProp$o(obj, key + "" , value);
-const TEMPLATE_TAG = /\$\{([\w-]+(?:\.[\w.]+)?)\}/g;
+const TEMPLATE_TAG = /\$\{(@|[\w-]+(?:\.[\w-]+)*)\}/g;
+function getProperty(value, key) {
+  if (value === void 0 || value === null) return void 0;
+  if (key in Object.prototype && !Object.prototype.hasOwnProperty.call(value, key)) {
+    return void 0;
+  }
+  return value[key];
+}
+function getPath(values, path) {
+  return path.split(".").reduce(getProperty, values);
+}
+function expand(text, values, isItem = false) {
+  return text.replace(TEMPLATE_TAG, (tag, path) => {
+    if (path === "@" && !isItem) return tag;
+    const value = path === "@" ? values : getPath(values, path);
+    return value === void 0 || value === null ? "" : String(value);
+  });
+}
+function namesOf(text) {
+  const names = Array.from(text.matchAll(TEMPLATE_TAG), ([, path]) => path.split(".")[0]);
+  return [...new Set(names)].filter((name) => name !== "@");
+}
+function hasTag(text) {
+  return text.search(TEMPLATE_TAG) !== -1;
+}
+function bindText(text, isItem) {
+  const source = text.data;
+  return {
+    names: namesOf(source),
+    render(values) {
+      const data = expand(source, values, isItem);
+      if (data !== text.data) text.data = data;
+    }
+  };
+}
+function bindAttribute(element, attribute, isItem) {
+  const { name, value: source } = attribute;
+  return {
+    names: namesOf(source),
+    render(values) {
+      const value = expand(source, values, isItem);
+      if (value !== attribute.value) attribute.value = value;
+      if (name === "value" && element instanceof HTMLInputElement && element.value !== value) {
+        element.value = value;
+      }
+    }
+  };
+}
+function bindList(element, path) {
+  const end = element.ownerDocument.createTextNode("");
+  element.replaceWith(end);
+  element.removeAttribute("data-iterate");
+  let nodes = [];
+  return {
+    names: [path.split(".")[0]],
+    render(values) {
+      const items = getPath(values, path);
+      nodes.forEach((node) => node.remove());
+      nodes = (Array.isArray(items) ? items : []).map((item) => {
+        const node = element.cloneNode(true);
+        bindNode(node, true).forEach((binding) => binding.render(item));
+        return node;
+      });
+      end.before(...nodes);
+    }
+  };
+}
+function bindNode(node, isItem = false) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return hasTag(node.data) ? [bindText(node, isItem)] : [];
+  }
+  const bindings = [];
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const element = node;
+    const path = element.getAttribute("data-iterate");
+    if (path && element.parentNode) return [bindList(element, path)];
+    for (const attribute of Array.from(element.attributes)) {
+      if (hasTag(attribute.value)) bindings.push(bindAttribute(element, attribute, isItem));
+    }
+    if (element instanceof HTMLTemplateElement) bindings.push(...bindNode(element.content, isItem));
+  }
+  for (const child of Array.from(node.childNodes)) bindings.push(...bindNode(child, isItem));
+  return bindings;
+}
 class Template {
   constructor(html) {
     __publicField$o(this, "html", html);
@@ -510,37 +593,85 @@ class Template {
   }
   /**
    *  Returns the HTML string of the template, with its tags replaced by the
-   *  values ('' for a missing value).
+   *  values ('' for a missing value). The values are not escaped: use
+   *  node(values) for untrusted ones.
    *
    * @param {Object} values the values, by tag name
    * @return {String} the HTML string
    */
   apply(values) {
     if (!values) return this.html;
-    return this.html.replace(TEMPLATE_TAG, (_tag, path) => {
-      let value = values;
-      for (const key of path.split(".")) {
-        value = value?.[key];
-      }
-      return value === void 0 || value === null ? "" : String(value);
-    });
+    return expand(this.html, values);
   }
   /**
-   *  Parses the template into a new DOM node (see parseHTML).
+   *  Parses the template into a new DOM node (see parseHTML), with the tags of
+   *  its texts and attributes replaced by the values ('' for a missing value).
+   *  Without values, the tags are kept.
+   *  <br/>
+   *  The HTML is parsed before the replacement: a value is never interpreted
+   *  as HTML. The URL and event handler attributes (href, onclick...) still
+   *  need trusted values.
    *
+   * @param {Object} values the values, by tag name [optional]
    * @return {HTMLElement} the node, undefined if the template has no element
    */
-  node() {
-    return Template.parseHTML(this.html);
+  node(values) {
+    if (!values) return Template.parseHTML(this.html);
+    return this.compile(values)?.node;
+  }
+  /**
+   *  Parses the template into a new DOM node filled with values, with its
+   *  bindings to update it.
+   *
+   * @private used by node and View
+   */
+  compile(values = {}) {
+    const inert = document.implementation.createHTMLDocument("");
+    const node = Template.parseHTML(this.html, inert);
+    if (!node) return void 0;
+    const bindings = bindNode(node);
+    bindings.forEach((binding) => binding.render(values));
+    return { node: document.adoptNode(node), bindings };
+  }
+  /**
+   *  Creates a view from a template, and initializes it. The view has a
+   *  model property for each tag of the template: changing it updates the DOM.
+   *  It is the same as new Class({ ...options, template }).init().
+   *  <br/>
+   *  A path (${name.first}) gives one property (name). Throws if a tag has the
+   *  name of an existing member of the view (e.g. size, opacity, id).
+   *
+   *  @example
+   *  const view = Template.compileToView('<p>${last}, ${first}</p>', { last: 'Doe' });
+   *  view.first = 'John';
+   *  // typed properties, dataflow
+   *  const typed = Template.compileToView<{ first: string }>('<p>${first}</p>');
+   *  connect(contact.$.firstname).to(typed.$.first);
+   *
+   * @param {String|Template} template the template
+   * @param {ViewOptions} options the options of the view, with the initial
+   *        values of its properties [optional]
+   * @param {Function} Class the class of the view, View by default
+   * @return {View} the view
+   */
+  static compileToView(template, options = {}, Class = View) {
+    const view = new Class({ ...options, template });
+    try {
+      return view.init();
+    } catch (e) {
+      view.destroy();
+      throw e;
+    }
   }
   /**
    *  Parses an HTML string into a DOM node: its first element, detached.
    *
    * @param {String} html the HTML string
+   * @param {Document} doc the document of the node [optional]
    * @return {HTMLElement} the node, undefined if the HTML has no element
    */
-  static parseHTML(html) {
-    const div = document.createElement("div");
+  static parseHTML(html, doc = document) {
+    const div = doc.createElement("div");
     div.innerHTML = html.trim();
     const node = div.firstElementChild;
     node?.remove();
@@ -589,7 +720,7 @@ var __privateGet$q = (obj, member, getter) => (__accessCheck$r(obj, member, "rea
 var __privateAdd$r = (obj, member, value) => member.has(obj) ? __typeError$r("Cannot add the same private member more than once") : member instanceof WeakSet ? member.add(obj) : member.set(obj, value);
 var __privateSet$q = (obj, member, value, setter) => (__accessCheck$r(obj, member, "write to private field"), member.set(obj, value), value);
 var __privateMethod$k = (obj, member, method) => (__accessCheck$r(obj, member, "access private method"), method);
-var _transformOrigin_dec, _maxScale_dec, _minScale_dec, _scaling_dec, _rotation_dec, _translation_dec, _bubbling_dec, _opacity_dec, _enable_dec, _hideAnimation_dec, _showAnimation_dec, _visible_dec, _innerHTML_dec, _layout_dec, _magnet_dec, _autosizing_dec, _position_dec, _size_dec, _a$m, _registry, _options, _pos, _size, _autosizing, _magnet, _layout$1, _translation, _rotation, _transformOrigin, _scaling, _minScale, _maxScale, _transformsStack, _visible, _enable, _opacity, _bubbling, _showAnimation, _showCallback, _hideAnimation, _hideCallback, _isShowing, _isHiding, _isSettingVisible, _viewDisplay, _parent, _holes, _children, _initChildren, _isInitializing, _recognizers, _pointerHandlers, _View_instances, getNode_fn, findNode_fn, parseHoles_fn, nodeOptions_fn, _init$m, updateSizeAndPos_fn, showObject_fn, hideObject_fn, makeAnimation_fn, applyTransformation_fn;
+var _transformOrigin_dec, _maxScale_dec, _minScale_dec, _scaling_dec, _rotation_dec, _translation_dec, _bubbling_dec, _opacity_dec, _enable_dec, _hideAnimation_dec, _showAnimation_dec, _visible_dec, _innerHTML_dec, _layout_dec, _magnet_dec, _autosizing_dec, _position_dec, _size_dec, _a$m, _registry, _options, _bindings, _templateProperties, _pos, _size, _autosizing, _magnet, _layout$1, _translation, _rotation, _transformOrigin, _scaling, _minScale, _maxScale, _transformsStack, _visible, _enable, _opacity, _bubbling, _showAnimation, _showCallback, _hideAnimation, _hideCallback, _isShowing, _isHiding, _isSettingVisible, _viewDisplay, _parent, _holes, _children, _initChildren, _isInitializing, _recognizers, _pointerHandlers, _View_instances, getNode_fn, bindTemplate_fn, findNode_fn, parseHoles_fn, nodeOptions_fn, _init$m, updateSizeAndPos_fn, showObject_fn, hideObject_fn, makeAnimation_fn, applyTransformation_fn;
 const NODE_OPTIONS = /* @__PURE__ */ new Set(["id", "node", "nodeId", "nodeRef", "rootRef", "templateRef", "template"]);
 function nodeOfChild(child) {
   return child.view ?? void 0;
@@ -627,6 +758,10 @@ const _View = class _View extends (_a$m = Model, _size_dec = [InOut], _position_
     /** the HTML template of the view, used without node in the options */
     __publicField$n(this, "htmlTemplate", html_template$m);
     __privateAdd$r(this, _options);
+    /** the parts of the node depending on the properties (template option) */
+    __privateAdd$r(this, _bindings, []);
+    /** the model properties defined by the template option */
+    __privateAdd$r(this, _templateProperties, /* @__PURE__ */ new Set());
     __privateAdd$r(this, _pos, [-1, -1]);
     __privateAdd$r(this, _size, [-1, -1]);
     __privateAdd$r(this, _autosizing, [4, 4]);
@@ -733,6 +868,7 @@ const _View = class _View extends (_a$m = Model, _size_dec = [InOut], _position_
       componentOfNode.delete(this.view);
     }
     __privateGet$q(this, _pointerHandlers).clear();
+    __privateSet$q(this, _bindings, []);
     this.view = null;
     this.clearTransformStack();
     super.destructor();
@@ -767,6 +903,16 @@ const _View = class _View extends (_a$m = Model, _size_dec = [InOut], _position_
       __privateGet$q(this, _pos)[0] = view.offsetLeft;
       __privateGet$q(this, _pos)[1] = view.offsetTop;
     });
+  }
+  /**
+   *  Notifies the change of a property (see Model.propertyChange), and
+   *  updates the parts of the node depending on it (template option)
+   */
+  propertyChange(property) {
+    for (const binding of __privateGet$q(this, _bindings)) {
+      if (binding.names.includes(property)) binding.render(this);
+    }
+    super.propertyChange(property);
   }
   /**
    *  Returns a copy of a template of the application: the node of class ref
@@ -1497,6 +1643,8 @@ const _View = class _View extends (_a$m = Model, _size_dec = [InOut], _position_
 _init$m = __decoratorStart$m(_a$m);
 _registry = new WeakMap();
 _options = new WeakMap();
+_bindings = new WeakMap();
+_templateProperties = new WeakMap();
 _pos = new WeakMap();
 _size = new WeakMap();
 _autosizing = new WeakMap();
@@ -1536,8 +1684,11 @@ getNode_fn = function(options) {
   const node = __privateMethod$k(this, _View_instances, findNode_fn).call(this, options);
   if (node) return node;
   if (options.template) {
-    const templateNode = Template.parseHTML(options.template);
-    if (templateNode) return templateNode;
+    const compiled = new Template(String(options.template)).compile();
+    if (compiled) {
+      __privateMethod$k(this, _View_instances, bindTemplate_fn).call(this, compiled.bindings);
+      return compiled.node;
+    }
   }
   if (this.htmlTemplate) {
     const templateNode = Template.parseHTML(this.htmlTemplate);
@@ -1545,6 +1696,24 @@ getNode_fn = function(options) {
   }
   console.warn(`Impossible to instance view of component '${this.constructor.name}', id [${this.id}]. A default one is created`);
   return document.createElement("div");
+};
+/**
+ * Defines the properties of a template, and binds them to the node.
+ * Throws, without defining any, if a name is the one of a member of the view.
+ */
+bindTemplate_fn = function(bindings) {
+  const names = [...new Set(bindings.flatMap((binding) => binding.names))].filter((name) => !__privateGet$q(this, _templateProperties).has(name));
+  const collisions = names.filter((name) => name in this);
+  if (collisions.length > 0) {
+    const list = collisions.map((name) => `"${name}"`).join(", ");
+    throw new Error(`vs.ui.View ${this.id}: template name collision, the view already has a member ${list}`);
+  }
+  for (const name of names) {
+    this.defineProperty(name);
+    __privateGet$q(this, _templateProperties).add(name);
+  }
+  __privateSet$q(this, _bindings, bindings);
+  bindings.forEach((binding) => binding.render(this));
 };
 /**
  * An existing node: options.node, nodeId, nodeRef, templateRef, or the

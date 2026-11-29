@@ -2471,6 +2471,31 @@ define(['exports', 'vs_utils'], (function (exports, vs_utils) { 'use strict';
         }
       });
     }
+    /**
+     *  Defines a model property of this object only, e.g. when its name is
+     *  known at run time (otherwise use the In, Out and InOut decorators).
+     *  Throws for the name of an existing member.
+     *
+     * @param {string} name the name of the property
+     * @param {PropertyDirection} direction its direction, 'inout' by default
+     */
+    defineProperty(name, direction = "inout") {
+      if (name in this) {
+        throw new Error(`Model.defineProperty: "${name}" is already a member of ${this.id}`);
+      }
+      let value;
+      Object.defineProperty(this, name, {
+        configurable: true,
+        enumerable: true,
+        get: () => value,
+        set: (v) => {
+          if (Object.is(value, v)) return;
+          value = v;
+          this.propertyChange(name);
+        }
+      });
+      declareProperty(this, name, direction);
+    }
     /*****************************************************************
      *  Change notification
      ****************************************************************/

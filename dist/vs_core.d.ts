@@ -1436,6 +1436,15 @@ declare class Model<Events extends ModelEvents = {}> extends Component {
      * @param {Object} values the values, by property name
      */
     assign(values: Partial<Record<string, unknown>>): void;
+    /**
+     *  Defines a model property of this object only, e.g. when its name is
+     *  known at run time (otherwise use the In, Out and InOut decorators).
+     *  Throws for the name of an existing member.
+     *
+     * @param {string} name the name of the property
+     * @param {PropertyDirection} direction its direction, 'inout' by default
+     */
+    protected defineProperty(name: string, direction?: PropertyDirection): void;
     /*****************************************************************
      *  Change notification
      ****************************************************************/

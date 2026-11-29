@@ -290,6 +290,117 @@ declare abstract class PointerRecognizer<Delegate extends object = object> {
 }
 
 /**
+ * The values of a template, by tag name
+ */
+type TemplateValues = Record<string, unknown>;
+/**
+ * A part of a template node depending on values: a text, an attribute, or a
+ * list of items
+ */
+interface TemplateBinding {
+    /** the names of the values it depends on */
+    readonly names: string[];
+    /** updates the DOM */
+    render(values: unknown): void;
+}
+/**
+ *  @class
+ *  An HTML template: an HTML text fragment, possibly containing ${name}
+ *  tags.
+ *  <ul>
+ *    <li>apply(values) expands the tags with values, into an HTML string;
+ *    <li>node(values) parses the template into a DOM node, filled with values;
+ *    <li>Template.compileToView(html) creates a view, with a property for
+ *      each tag.
+ *  </ul>
+ *  In a node or a view, an element with the attribute data-iterate="name" is
+ *  repeated for each item of the array name: its tags are the properties of
+ *  the item, and ${@} is the item itself.
+ *
+ *  @example
+ *  const template = new Template('<span style="${style}">${name.last}, ${name.first}</span>');
+ *  template.apply({ style: 'color:blue', name: { last: 'Doe', first: 'John' } });
+ *  // -> '<span style="color:blue">Doe, John</span>'
+ *  template.node({ style: 'color:blue', name: { last: 'Doe', first: 'John' } });
+ *  // -> the span element
+ *
+ *  new Template('<div class="box"><p x-hag-hole="children"></p></div>').node();
+ *  // -> the div element
+ *
+ * @name vs.ui.Template
+ */
+declare class Template {
+    private readonly html;
+    constructor(html: string);
+    /**
+     * The HTML string of the template
+     */
+    toString(): string;
+    /**
+     *  Returns the HTML string of the template, with its tags replaced by the
+     *  values ('' for a missing value). The values are not escaped: use
+     *  node(values) for untrusted ones.
+     *
+     * @param {Object} values the values, by tag name
+     * @return {String} the HTML string
+     */
+    apply(values?: TemplateValues): string;
+    /**
+     *  Parses the template into a new DOM node (see parseHTML), with the tags of
+     *  its texts and attributes replaced by the values ('' for a missing value).
+     *  Without values, the tags are kept.
+     *  <br/>
+     *  The HTML is parsed before the replacement: a value is never interpreted
+     *  as HTML. The URL and event handler attributes (href, onclick...) still
+     *  need trusted values.
+     *
+     * @param {Object} values the values, by tag name [optional]
+     * @return {HTMLElement} the node, undefined if the template has no element
+     */
+    node(values?: TemplateValues): HTMLElement | undefined;
+    /**
+     *  Parses the template into a new DOM node filled with values, with its
+     *  bindings to update it.
+     *
+     * @private used by node and View
+     */
+    compile(values?: TemplateValues): {
+        node: HTMLElement;
+        bindings: TemplateBinding[];
+    } | undefined;
+    /**
+     *  Creates a view from a template, and initializes it. The view has a
+     *  model property for each tag of the template: changing it updates the DOM.
+     *  It is the same as new Class({ ...options, template }).init().
+     *  <br/>
+     *  A path (${name.first}) gives one property (name). Throws if a tag has the
+     *  name of an existing member of the view (e.g. size, opacity, id).
+     *
+     *  @example
+     *  const view = Template.compileToView('<p>${last}, ${first}</p>', { last: 'Doe' });
+     *  view.first = 'John';
+     *  // typed properties, dataflow
+     *  const typed = Template.compileToView<{ first: string }>('<p>${first}</p>');
+     *  connect(contact.$.firstname).to(typed.$.first);
+     *
+     * @param {String|Template} template the template
+     * @param {ViewOptions} options the options of the view, with the initial
+     *        values of its properties [optional]
+     * @param {Function} Class the class of the view, View by default
+     * @return {View} the view
+     */
+    static compileToView<P extends object = Record<string, unknown>, V extends View<any> = View>(template: string | Template, options?: ViewOptions, Class?: new (options?: ViewOptions) => V): V & P;
+    /**
+     *  Parses an HTML string into a DOM node: its first element, detached.
+     *
+     * @param {String} html the HTML string
+     * @param {Document} doc the document of the node [optional]
+     * @return {HTMLElement} the node, undefined if the HTML has no element
+     */
+    static parseHTML(html: string, doc?: Document): HTMLElement | undefined;
+}
+
+/**
  * The options of a view: how to get its DOM node, and the initial values of
  * its model properties (assigned once initialized, see init)
  */
@@ -306,8 +417,8 @@ interface ViewOptions {
     rootRef?: string;
     /** a template of the .application_templates node (its class name) */
     templateRef?: string;
-    /** an HTML template */
-    template?: string;
+    /** an HTML template: its tags are model properties of the view */
+    template?: string | Template;
     /** the initial values of the model properties */
     [property: string]: unknown;
 }
@@ -321,7 +432,11 @@ type ViewChild = Component;
  *  <p>
  *  Its node comes from the options (node, nodeId, nodeRef, templateRef,
  *  template), or from its HTML template (htmlTemplate). Its template
- *  defines holes (x-hag-hole attribute) where its children are added.
+ *  defines holes (x-hag-hole attribute) where its children are added. The
+ *  tags of the template option (${name}) are model properties of the view,
+ *  once initialized: changing them updates its node (see
+ *  Template.compileToView). init() throws if one has the name of an existing
+ *  member of the view.
  *  <p>
  *  It manages its children, its layout (position, size, autosizing,
  *  magnet, layout), its transformations (translation, rotation, scaling),
@@ -400,6 +515,11 @@ declare class View<Events extends ModelEvents = {}> extends Model<Events> {
      *  perform tasks when the view is presented; call the parent method.
      */
     viewDidAdd(): void;
+    /**
+     *  Notifies the change of a property (see Model.propertyChange), and
+     *  updates the parts of the node depending on it (template option)
+     */
+    propertyChange(property: string): void;
     /**
      *  Returns a copy of a template of the application: the node of class ref
      *  in the .application_templates node (removed from the document once
@@ -750,55 +870,6 @@ declare class View<Events extends ModelEvents = {}> extends Model<Events> {
      */
     set transformOrigin(v: number[]);
     get transformOrigin(): number[];
-}
-
-/**
- *  @class
- *  An HTML template: an HTML text fragment, possibly containing ${name}
- *  tags.
- *  <ul>
- *    <li>apply(values) expands the tags with values, into an HTML string;
- *    <li>node() parses the template into a DOM node (see parseHTML).
- *  </ul>
- *
- *  @example
- *  const template = new Template('<span style="${style}">${name.last}, ${name.first}</span>');
- *  template.apply({ style: 'color:blue', name: { last: 'Doe', first: 'John' } });
- *  // -> '<span style="color:blue">Doe, John</span>'
- *
- *  new Template('<div class="box"><p x-hag-hole="children"></p></div>').node();
- *  // -> the div element
- *
- * @name vs.ui.Template
- */
-declare class Template {
-    private readonly html;
-    constructor(html: string);
-    /**
-     * The HTML string of the template
-     */
-    toString(): string;
-    /**
-     *  Returns the HTML string of the template, with its tags replaced by the
-     *  values ('' for a missing value).
-     *
-     * @param {Object} values the values, by tag name
-     * @return {String} the HTML string
-     */
-    apply(values?: Record<string, unknown>): string;
-    /**
-     *  Parses the template into a new DOM node (see parseHTML).
-     *
-     * @return {HTMLElement} the node, undefined if the template has no element
-     */
-    node(): HTMLElement | undefined;
-    /**
-     *  Parses an HTML string into a DOM node: its first element, detached.
-     *
-     * @param {String} html the HTML string
-     * @return {HTMLElement} the node, undefined if the HTML has no element
-     */
-    static parseHTML(html: string): HTMLElement | undefined;
 }
 
 /**
