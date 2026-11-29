@@ -1382,8 +1382,10 @@ define(['exports', 'vs_utils', 'vs_ui_utils', 'vs_toolkit/vs_core'], (function (
     rotate(r) {
       if (vs_utils.isNumber(r)) {
         __privateSet$q(this, _rotation, [0, 0, r]);
-      } else if (vs_utils.isArray(r)) {
-        __privateSet$q(this, _rotation, [0, 1, 2].map((i) => vs_utils.isNumber(r[i]) ? r[i] : 0));
+      } else if (vs_utils.isArray(r) && r.length >= 1 && r.length <= 3 && r.every((angle) => vs_utils.isNumber(angle))) {
+        __privateSet$q(this, _rotation, [0, 1, 2].map((i) => r[i] ?? 0));
+      } else {
+        return;
       }
       __privateMethod$k(this, _View_instances, applyTransformation_fn).call(this);
     }

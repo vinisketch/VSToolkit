@@ -1384,8 +1384,10 @@ const _View = class _View extends (_a$m = Model, _size_dec = [InOut], _position_
   rotate(r) {
     if (isNumber(r)) {
       __privateSet$q(this, _rotation, [0, 0, r]);
-    } else if (isArray(r)) {
-      __privateSet$q(this, _rotation, [0, 1, 2].map((i) => isNumber(r[i]) ? r[i] : 0));
+    } else if (isArray(r) && r.length >= 1 && r.length <= 3 && r.every((angle) => isNumber(angle))) {
+      __privateSet$q(this, _rotation, [0, 1, 2].map((i) => r[i] ?? 0));
+    } else {
+      return;
     }
     __privateMethod$k(this, _View_instances, applyTransformation_fn).call(this);
   }
