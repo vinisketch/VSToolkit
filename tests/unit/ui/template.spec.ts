@@ -2,7 +2,9 @@ import assert from 'assert';
 
 import '../../dom';
 
+import { InOut, Model, connect } from 'vs_toolkit/vs_core';
 import Template from '../../../src/ui/Template';
+import { View } from '../../../src/ui/View/View';
 
 describe('Template', function () {
   describe('apply', function () {
@@ -125,6 +127,248 @@ describe('Template', function () {
 
     it('should return undefined without element', function () {
       assert.strictEqual(new Template('${a}').node({ a: 1 }), undefined);
+    });
+  });
+
+  describe('lists (data-iterate)', function () {
+    it('should repeat the element, in place, for each item', function () {
+      const template = new Template(
+        '<ul><li>first</li><li data-iterate="a.items" class="${c}">${@}</li><li>last</li></ul>',
+      );
+      assert.strictEqual(
+        template.node({ a: { items: ['x', '<b>'] } })!.innerHTML,
+        '<li>first</li><li class="">x</li><li class="">&lt;b&gt;</li><li>last</li>',
+      );
+      assert.strictEqual(template.node({})!.innerHTML, '<li>first</li><li>last</li>');
+    });
+
+    it('should keep ${@} outside a list', function () {
+      assert.strictEqual(new Template('${@}').apply({ a: 1 }), '${@}');
+      assert.strictEqual(new Template('<p>${@}</p>').node({ a: 1 })!.textContent, '${@}');
+    });
+  });
+
+  describe('compileToView', function () {
+    const views: View<any>[] = [];
+
+    function compile(html: string | Template, options = {}) {
+      const view = Template.compileToView(html, options);
+      views.push(view);
+      return view;
+    }
+
+    afterEach(function () {
+      views.splice(0).forEach(view => view.destroy());
+    });
+
+    it('should create an initialized view with the properties of the template', function () {
+      const view = compile('<span style="${style}" class="huhu">name:${lastname},${firstname}</span>');
+      assert.ok(view instanceof View);
+      assert.ok(view.isInitialized());
+      assert.strictEqual(view.view!.ownerDocument, document);
+      assert.strictEqual(view.view!.textContent, 'name:,');
+      for (const name of ['style', 'lastname', 'firstname']) {
+        assert.ok(view.modelProperties.includes(name));
+      }
+
+      view.lastname = 'Doe';
+      view.firstname = 'John';
+      view.style = 'color:blue';
+      assert.strictEqual(view.lastname, 'Doe');
+      assert.strictEqual(view.view!.innerHTML, 'name:Doe,John');
+      assert.strictEqual(view.view!.getAttribute('style'), 'color:blue');
+      assert.strictEqual(view.view!.className, 'huhu');
+    });
+
+    it('should accept a Template, and initial values', function () {
+      const view = compile(new Template('<p>${a} ${b}</p>'), { a: 1, b: 2 });
+      assert.strictEqual(view.view!.textContent, '1 2');
+    });
+
+    it('should create independent views', function () {
+      const template = new Template('<p>${a}</p>');
+      const first = compile(template, { a: 1 });
+      const second = compile(template, { a: 2 });
+      first.a = 3;
+      assert.strictEqual(first.view!.textContent, '3');
+      assert.strictEqual(second.view!.textContent, '2');
+    });
+
+    it('should update all the nodes of a property', function () {
+      const view = compile('<div><i title="${a}px;${a}px">${a}</i><b title="${c}-${a}"></b></div>');
+      view.a = 45;
+      view.c = 48;
+      assert.strictEqual(
+        view.view!.innerHTML,
+        '<i title="45px;45px">45</i><b title="48-45"></b>',
+      );
+    });
+
+    it('should not interpret the values as HTML', function () {
+      const view = compile('<p>${a}</p>', { a: '<b>x</b>' });
+      assert.strictEqual(view.view!.children.length, 0);
+      assert.strictEqual(view.view!.textContent, '<b>x</b>');
+    });
+
+    it('should define one property for a path', function () {
+      const view = Template.compileToView<{ name: { last: string; first: string } }>(
+        '<p>${name.last}, ${name.first}</p>',
+        { name: { last: 'Doe', first: 'John' } },
+      );
+      views.push(view);
+      assert.strictEqual(view.view!.textContent, 'Doe, John');
+
+      view.name.first = 'Jo';
+      view.propertyChange('name');
+      assert.strictEqual(view.view!.textContent, 'Doe, Jo');
+    });
+
+    it('should update the value of an edited input', function () {
+      const view = compile('<div><input value="${a}"></div>', { a: 'x' });
+      const input = view.view!.querySelector('input')!;
+      input.value = 'edited';
+      view.a = 'y';
+      assert.strictEqual(input.value, 'y');
+    });
+
+    it('should notify the changes', function () {
+      const view = compile('<p>${a}</p>', { a: 1 });
+      const changes: string[][] = [];
+      view.on('change', (_view: unknown, properties: string[]) => changes.push(properties));
+      view.a = 1;
+      assert.deepStrictEqual(changes, []);
+      view.a = 2;
+      assert.deepStrictEqual(changes, [['a']]);
+    });
+
+    it('should connect the properties in the dataflow', function () {
+      class Contact extends Model {
+        @InOut accessor firstname = '';
+      }
+      const contact = new Contact();
+      const view = Template.compileToView<{ name: string }>('<p>${name}</p>');
+      const other = Template.compileToView<{ copy: string }>('<p>${copy}</p>');
+      views.push(view, other);
+      const pipe = connect(contact.$.firstname).to(view.$.name).to(other.$.copy);
+
+      contact.firstname = 'John';
+      assert.strictEqual(view.view!.textContent, 'John');
+      assert.strictEqual(other.view!.textContent, 'John');
+      pipe.disconnect();
+      contact.destroy();
+    });
+
+    it('should repeat lists, nested', function () {
+      const view = compile(`<div>
+        <div class="name">\${firstname} \${lastname}</div>
+        <div class="address"><div data-iterate="addresses">\${address}
+          <div class="tel"><div data-iterate="tels">\${tel}</div></div>
+        </div></div>
+      </div>`, {
+        firstname: 'John',
+        lastname: 'Doe',
+        addresses: [
+          { address: 'Toulouse', tels: [{ tel: '1' }, { tel: '2' }] },
+          { address: 'Paris', tels: [{ tel: '3' }, { tel: '4' }, { tel: '5' }] },
+        ],
+      });
+      const texts = (selector: string) =>
+        Array.from(view.view!.querySelectorAll(selector), node => node.textContent!.trim());
+
+      assert.deepStrictEqual(texts('.name'), ['John Doe']);
+      assert.strictEqual(view.view!.querySelectorAll('.address > div').length, 2);
+      assert.deepStrictEqual(texts('.tel > div'), ['1', '2', '3', '4', '5']);
+      // the properties of the items are not properties of the view
+      assert.ok(!view.modelProperties.includes('tel'));
+      assert.ok(!view.modelProperties.includes('tels'));
+
+      view.addresses = [{ address: 'Tokyo', tels: [{ tel: '6' }] }];
+      assert.deepStrictEqual(texts('.tel > div'), ['6']);
+      view.addresses = [];
+      assert.strictEqual(view.view!.querySelector('.address')!.children.length, 0);
+    });
+
+    it('should clone the view, with its own properties', function () {
+      const view = compile('<div title="${a}">${b}</div>', { a: 1, b: 2 });
+      const copy = view.clone();
+      views.push(copy);
+      assert.strictEqual(copy.view!.title, '1');
+      copy.b = 3;
+      assert.strictEqual(copy.view!.textContent, '3');
+      assert.strictEqual(view.view!.textContent, '2');
+    });
+
+    it('should use the class', function () {
+      class Title extends View {
+        @InOut accessor title = 'none';
+      }
+      const view = Template.compileToView('<h1>${sub}</h1>', { sub: 'x', title: 'a' }, Title);
+      views.push(view);
+      assert.ok(view instanceof Title);
+      assert.strictEqual(view.title, 'a');
+      assert.strictEqual(view.view!.textContent, 'x');
+    });
+
+    it('should throw for the name of a member of the view', function () {
+      class Title extends View {
+        @InOut accessor title = 'none';
+        field = 1;
+      }
+      for (const name of ['size', 'opacity', 'innerHTML', 'id', 'show', 'constructor', 'title', 'field']) {
+        const view = new Title({ template: `<p>\${ok} \${${name}}</p>` });
+        views.push(view);
+        assert.throws(() => view.init(), new RegExp(`collision.*"${name}"`));
+        // no property was defined
+        assert.ok(!view.modelProperties.includes('ok'));
+      }
+      assert.throws(() => Template.compileToView('<ul><li data-iterate="size">${@}</li></ul>'), /collision.*"size"/);
+    });
+
+    it('should free the id of a view which can not be created', function () {
+      assert.throws(() => compile('<p>${size}</p>', { id: 'template_collision' }), /collision/);
+      assert.strictEqual(compile('<p>${a}</p>', { id: 'template_collision' }).id, 'template_collision');
+    });
+
+    it('should not throw for the properties of the items of a list', function () {
+      const view = compile('<ul><li data-iterate="items">${size}</li></ul>', { items: [{ size: 1 }] });
+      assert.strictEqual(view.view!.textContent, '1');
+    });
+
+    it('should accept to init again after a failure', function () {
+      let fail = true;
+      class Failing extends View {
+        protected override initComponent(): void {
+          super.initComponent();
+          if (fail) throw new Error('failure');
+        }
+      }
+      const view = new Failing({ template: '<p>${a}</p>', a: 1 });
+      views.push(view);
+      assert.throws(() => view.init(), /failure/);
+      fail = false;
+      view.init();
+      assert.strictEqual(view.view!.textContent, '1');
+    });
+  });
+
+  describe('View template option', function () {
+    it('should give the properties of the template to the view', function () {
+      for (const template of ['<p>${a}</p>', new Template('<p>${a}</p>')]) {
+        const view = new View({ template, a: 1 }).init();
+        assert.strictEqual(view.view!.textContent, '1');
+        view.assign({ a: 2 });
+        assert.strictEqual(view.view!.textContent, '2');
+        view.destroy();
+      }
+    });
+
+    it('should add children to the holes', function () {
+      const view = new View({ template: '<div><p>${a}</p><div x-hag-hole="children"></div></div>', a: 1 }).init();
+      const child = new View({ template: '<b>${a}</b>', a: 2 }).init();
+      view.add(child);
+      view.assign({ a: 3 });
+      assert.strictEqual(view.view!.textContent, '32');
+      view.destroy();
     });
   });
 });
